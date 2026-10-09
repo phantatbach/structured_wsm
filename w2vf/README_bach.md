@@ -9,6 +9,10 @@ dependency path:
 target context/deprel_path<TAB>count
 ```
 
+Any whitespace inside a formatted target or context is encoded as the literal
+marker `<space>` before counting. For example, `new york/pa_amod` becomes
+`new<space>york/pa_amod`, so each item remains one Word2VecF token.
+
 1.2. Build `wvocab` and `cvocab` from the collocation pair counts, not from raw
 corpus lemma frequency.
 
@@ -84,13 +88,13 @@ make -B word2vecf
 
 ```
 ./word2vecf \
--train /home/volt/bach/Corpora/deu_news_1995-2025/deu_news_1995-2025_lemma_depw2v/2021-2025/data_prep/dep.contexts \
--wvocab /home/volt/bach/Corpora/deu_news_1995-2025/deu_news_1995-2025_lemma_depw2v/2021-2025/data_prep/wvocab_filtered.txt \
--cvocab /home/volt/bach/Corpora/deu_news_1995-2025/deu_news_1995-2025_lemma_depw2v/2021-2025/data_prep/cvocab_filtered.txt \
--output /home/volt/bach/Corpora/deu_news_1995-2025/deu_news_1995-2025_lemma_depw2v/2021-2025/depw2v/vocab_vecs \
+-train /home/volt/bach/Corpora/deu_news_1995-2025/deu_news_1995-2025_lemma_depw2v/2021-2025/data_prep/reversed_dep.contexts \
+-wvocab /home/volt/bach/Corpora/deu_news_1995-2025/deu_news_1995-2025_lemma_depw2v/2021-2025/data_prep/reversed_wvocab.txt \
+-cvocab /home/volt/bach/Corpora/deu_news_1995-2025/deu_news_1995-2025_lemma_depw2v/2021-2025/data_prep/reversed_cvocab.txt \
+-output /home/volt/bach/Corpora/deu_news_1995-2025/deu_news_1995-2025_lemma_depw2v/2021-2025/2021-2025_rev_vocab_vecs \
 -size 300 \
 -negative 15 \
 -threads 10 \
 -iters 5 \
--dumpcv /home/volt/bach/Corpora/deu_news_1995-2025/deu_news_1995-2025_lemma_depw2v/2021-2025/depw2v/context_vecs
+-dumpcv /home/volt/bach/Corpora/deu_news_1995-2025/deu_news_1995-2025_lemma_depw2v/2021-2025/2021-2025_rev_context_vecs
 ```

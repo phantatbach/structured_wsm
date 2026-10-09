@@ -6,10 +6,13 @@ collocations from a parsed corpus and using them in two ways:
 1. Train dependency-based embeddings with `word2vecf`.
 2. Build raw count or PPMI dependency-collocation matrices.
 
-The main workflow is in
-[`depedency_embeddings.ipynb`](depedency_embeddings.ipynb). Reusable Python
-functions live in `dep_colloc/`, and the bundled C implementation of
-`word2vecf` lives in `w2vf/word2vecf/`.
+Dataset-specific workflows are in
+[`depw2v_experiment/deu_news_2021-2025/`](depw2v_experiment/deu_news_2021-2025/)
+and [`depw2v_experiment/wikitext_103/`](depw2v_experiment/wikitext_103/).
+The general data-preparation workflow is in
+[`dependency_embeddings.ipynb`](dependency_embeddings.ipynb). Reusable Python
+functions live in `dep_colloc/` and `depw2v_experiment/dep_embedding_viz.py`.
+The bundled C implementation of `word2vecf` lives in `w2vf/word2vecf/`.
 
 ## Repository Layout
 
@@ -24,7 +27,11 @@ dependency_embedding/
 ├── w2vf/
 │   ├── README_bach.md
 │   └── word2vecf/     # C source, makefile, binaries, and upstream utilities
-├── depedency_embeddings.ipynb
+├── depw2v_experiment/
+│   ├── dep_embedding_viz.py # shared visualization and analysis functions
+│   ├── deu_news_2021-2025/  # notebooks, runners, and German outputs
+│   └── wikitext_103/        # notebooks and runners for reversed WikiText
+├── dependency_embeddings.ipynb
 └── README.md
 ```
 
@@ -65,8 +72,12 @@ cd /path/to/dependency_embedding
 python -m venv .venv
 source .venv/bin/activate
 pip install numpy pandas scipy tqdm matplotlib jupyter
-jupyter lab depedency_embeddings.ipynb
+jupyter lab dependency_embeddings.ipynb
 ```
+
+The two dataset folders contain configured data-preparation and visualization
+notebooks. The WikiText visualization and runner scripts load only the
+reversed dependency embedding.
 
 `nephosem` is optional and is needed only for the notebook's `.pac` export
 helper.
@@ -82,6 +93,15 @@ configured independently:
 - `token/pos`
 - `lemma/pos`
 
+By default, the formatted targets and contexts are lowercased. Set
+`lowercase=False` to preserve the casing stored in the parsed corpus. Dependency
+path labels are not changed by this option.
+
+Each whitespace run inside a formatted target or context is encoded as the
+literal marker `<space>` before collocation counting. For example, `new york`
+becomes `new<space>york`, which preserves the item while satisfying the
+single-token requirement of the pair-count serialization and `word2vecf`.
+
 Basic usage:
 
 ```python
@@ -93,10 +113,11 @@ generate_colloc_counts(
     output_dir="/path/to/output",
     max_depth=1,
     pattern=pattern,
-    output_filename="syn_colloc_counts.txt",
+    output_filename="original_syn_colloc_counts.txt",
     target_format="lemma_only",
     context_format="lemma_only",
     append_deprel_path=True,
+    lowercase=True,
 )
 ```
 
@@ -138,9 +159,9 @@ frequency:
 from dep_colloc.depcolloc import calculate_colloc_column_frequencies
 
 wvocab_path, cvocab_path = calculate_colloc_column_frequencies(
-    input_path="syn_colloc_counts.txt",
-    first_col_freq_path="wvocab.txt",
-    second_col_freq_path="cvocab.txt",
+    input_path="original_syn_colloc_counts.txt",
+    first_col_freq_path="original_wvocab.txt",
+    second_col_freq_path="original_cvocab.txt",
 )
 ```
 
@@ -149,36 +170,31 @@ second-column marginal is the frequency of the second training item.
 
 ### 2. Filter vocabularies and pairs
 
-Apply the same threshold to both vocabularies, filter the pair file, and then
-recalculate marginals from the surviving pairs:
+Apply the threshold to the target-word vocabulary, retain every context connected
+to a surviving target, and then recalculate both marginals from the surviving
+pairs:
 
 ```python
 from dep_colloc.depcolloc import (
     calculate_colloc_column_frequencies,
-    filter_colloc_counts_by_vocabs,
+    filter_colloc_counts_by_wvocab,
     filter_vocab_by_frequency,
 )
 
 wvocab_filtered = filter_vocab_by_frequency(
     min_frequency=100,
-    vocab_path="wvocab.txt",
-    vocab_filtered_path="wvocab_filtered.txt",
+    vocab_path="original_wvocab.txt",
+    vocab_filtered_path="original_wvocab_filtered.txt",
 )
-cvocab_filtered = filter_vocab_by_frequency(
-    min_frequency=100,
-    vocab_path="cvocab.txt",
-    vocab_filtered_path="cvocab_filtered.txt",
-)
-filtered_pairs = filter_colloc_counts_by_vocabs(
-    syn_colloc_counts_path="syn_colloc_counts.txt",
+filtered_pairs = filter_colloc_counts_by_wvocab(
+    syn_colloc_counts_path="original_syn_colloc_counts.txt",
     wvocab_path=wvocab_filtered,
-    cvocab_path=cvocab_filtered,
-    syn_colloc_counts_filtered_path="syn_colloc_counts_filtered.txt",
+    syn_colloc_counts_filtered_path="original_syn_colloc_counts_filtered.txt",
 )
 calculate_colloc_column_frequencies(
     input_path=filtered_pairs,
-    first_col_freq_path="wvocab_filtered.txt",
-    second_col_freq_path="cvocab_filtered.txt",
+    first_col_freq_path="original_wvocab_filtered.txt",
+    second_col_freq_path="original_cvocab_filtered.txt",
 )
 ```
 
@@ -208,8 +224,8 @@ a third count field. Expand the filtered counts before training:
 from dep_colloc.depcolloc import explode_colloc_counts
 
 explode_colloc_counts(
-    input_path="syn_colloc_counts_filtered.txt",
-    output_path="dep.contexts",
+    input_path="original_syn_colloc_counts_filtered.txt",
+    output_path="original_dep.contexts",
 )
 ```
 
@@ -240,19 +256,19 @@ Use short, relative paths where practical. The current C source uses fixed-size
 path buffers and should not be given arbitrarily long absolute paths.
 
 ```bash
-mkdir -p model
+mkdir -p /home/volt/bach/Corpora/wikitext-103/wikitext_103_sentences_lemma_depw2v/depw2v_original
 
-/path/to/dependency_embedding/w2vf/word2vecf/word2vecf \
-  -train data_prep/dep.contexts \
-  -wvocab data_prep/wvocab_filtered.txt \
-  -cvocab data_prep/cvocab_filtered.txt \
-  -output model/word_vectors.txt \
-  -dumpcv model/context_vectors.txt \
+/home/volt/bach/Embeddings/type_embeddings/dependency_embedding/w2vf/word2vecf/word2vecf \
+  -train /home/volt/bach/Corpora/wikitext-103/wikitext_103_sentences_lemma_depw2v/data_prep/original_dep.contexts \
+  -wvocab /home/volt/bach/Corpora/wikitext-103/wikitext_103_sentences_lemma_depw2v/data_prep/original_wvocab_filtered.txt \
+  -cvocab /home/volt/bach/Corpora/wikitext-103/wikitext_103_sentences_lemma_depw2v/data_prep/original_cvocab_filtered.txt \
+  -output /home/volt/bach/Corpora/wikitext-103/wikitext_103_sentences_lemma_depw2v/depw2v_original/word_vectors.txt \
+  -dumpcv /home/volt/bach/Corpora/wikitext-103/wikitext_103_sentences_lemma_depw2v/depw2v_original/context_vectors.txt \
   -size 300 \
   -negative 15 \
   -threads 10 \
   -alpha 0.025 \
-  -iters 2
+  -iters 5
 ```
 
 Important arguments:
@@ -286,7 +302,7 @@ target-by-context matrix:
 from dep_colloc.matrix import create_raw_colloc_matrix
 
 matrix_paths = create_raw_colloc_matrix(
-    input_path="syn_colloc_counts.txt",
+    input_path="original_syn_colloc_counts.txt",
     output_prefix="syn_colloc_raw_matrix",
     output_format="sparse_npz",
 )

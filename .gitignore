@@ -1,2 +1,10 @@
 test_output/
-*/__pycache__/*
+# Ignore all __pycache__ directories recursively
+__pycache__/
+
+# Optionally, ignore any stray compiled bytecode files
+*.pyc
+*.pyo
+*.pyd
+
+depw2v_experiment

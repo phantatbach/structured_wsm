@@ -24,6 +24,11 @@ def format_relation_path(labels: Sequence[str]) -> str:
     return ">".join(labels)
 
 
+def _encode_word2vecf_item(value: str) -> str:
+    """Replace each whitespace run with the literal Word2VecF-safe marker."""
+    return re.sub(r"\s+", "<space>", value)
+
+
 def _get_sentence_id(sentence_tag: str) -> str:
     match = re.search(r"\bid=(?:\"([^\"]+)\"|'([^']+)'|([^\s>]+))", sentence_tag)
     if not match:
@@ -84,7 +89,7 @@ def _validate_dependency_sentence(
             current = heads[current]
 
 
-def process_file_for_colloc(args):
+def process_file_for_colloc(args: Sequence[Any]) -> Counter:
     (
         filename,
         corpus_dir,
@@ -93,6 +98,7 @@ def process_file_for_colloc(args):
         target_format,
         context_format,
         append_deprel_path,
+        lowercase,
     ) = args
     path = os.path.join(corpus_dir, filename)
     colloc = Counter()
@@ -121,6 +127,9 @@ def process_file_for_colloc(args):
                     if sid not in id2token:
                         continue
                     target = format_token(id2token[sid], target_format)
+                    if lowercase:
+                        target = target.lower()
+                    target = _encode_word2vecf_item(target)
                     seen = {sid}
                     queue = deque([(sid, 0, [])])
                     while queue:
@@ -135,6 +144,9 @@ def process_file_for_colloc(args):
                             raw_label = id2deprel.get((curr, nid), 'UNK')
                             next_rel_path = rel_path + [raw_label]
                             context = format_token(id2token[nid], context_format)
+                            if lowercase:
+                                context = context.lower()
+                            context = _encode_word2vecf_item(context)
                             if append_deprel_path:
                                 context = f"{context}/{format_relation_path(next_rel_path)}"
 
@@ -376,6 +388,41 @@ def filter_colloc_counts_by_vocabs(
     return str(filtered)
 
 
+def filter_colloc_counts_by_wvocab(
+    syn_colloc_counts_path: str,
+    wvocab_path: str,
+    syn_colloc_counts_filtered_path: Optional[str] = None,
+) -> str:
+    """Filter `target context<TAB>count` lines using only the target vocabulary."""
+    syn_colloc_counts = Path(syn_colloc_counts_path)
+    filtered = (
+        Path(syn_colloc_counts_filtered_path)
+        if syn_colloc_counts_filtered_path
+        else syn_colloc_counts.with_name(f"{syn_colloc_counts.stem}_filtered{syn_colloc_counts.suffix}")
+    )
+    filtered.parent.mkdir(parents=True, exist_ok=True)
+
+    allowed_targets = _read_vocab_items(wvocab_path)
+
+    with syn_colloc_counts.open(encoding='utf-8') as source, filtered.open('w', encoding='utf-8') as output:
+        for line_number, line in enumerate(source, start=1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                pair_text, count_text = line.rsplit('\t', 1)
+                target, context = pair_text.split(' ', 1)
+                int(count_text)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Malformed collocation count line {line_number} in {syn_colloc_counts}: {line!r}"
+                ) from exc
+            if target in allowed_targets:
+                output.write(f"{target} {context}\t{count_text}\n")
+
+    return str(filtered)
+
+
 def _read_vocab_set(vocab_path: str, min_frequency: int) -> set[str]:
     allowed = set()
     with Path(vocab_path).open(encoding='utf-8') as source:
@@ -541,24 +588,29 @@ def explode_colloc_counts(
 
 
 def generate_colloc_counts(
-    corpus_dir,
-    output_dir,
-    max_depth,
-    pattern,
-    output_filename,
-    num_workers=None,
-    target_format="lemma/pos",
-    context_format="lemma/pos",
-    append_deprel_path=False,
-    progress_desc="Colloc files",
+    corpus_dir: str,
+    output_dir: str,
+    max_depth: int,
+    pattern: Any,
+    output_filename: str,
+    num_workers: Optional[int] = None,
+    target_format: str = "lemma/pos",
+    context_format: str = "lemma/pos",
+    append_deprel_path: bool = False,
+    progress_desc: str = "Colloc files",
     malformed_log_path: Optional[str] = None,
-):
+    lowercase: bool = True,
+) -> str:
     """
     Write ordered target/context collocation counts from dependency paths.
 
     Target and context items can be formatted independently with one of:
     token_only, lemma_only, token/pos, or lemma/pos. If append_deprel_path is
-    true, contexts are written as formatted_context/directed_relation_path.
+    true, contexts are written as formatted_context/directed_relation_path. If
+    lowercase is true, formatted targets and contexts are lowercased before the
+    dependency path is appended. Each whitespace run inside a formatted target
+    or context is encoded as the literal marker `<space>` before counting so
+    every Word2VecF item remains a single whitespace-free token.
     Processing stops at the first malformed sentence and writes its source file,
     sentence ID, and validation error to malformed_log_path.
     """
@@ -580,6 +632,7 @@ def generate_colloc_counts(
             target_format,
             context_format,
             append_deprel_path,
+            lowercase,
         )
         for f in files
     ]
@@ -605,19 +658,20 @@ def generate_colloc_counts(
     return output_path
 
 
-def process_file_for_syn(args):
-    return process_file_for_colloc((*args, True))
+def process_file_for_syn(args: Sequence[Any]) -> Counter:
+    return process_file_for_colloc((*args, True, True))
 
 
 def generate_syn_colloc_df(
-    corpus_dir,
-    output_dir,
-    max_depth,
-    pattern,
-    num_workers=None,
-    target_format="lemma/pos",
-    context_format="lemma_only",
-):
+    corpus_dir: str,
+    output_dir: str,
+    max_depth: int,
+    pattern: Any,
+    num_workers: Optional[int] = None,
+    target_format: str = "lemma/pos",
+    context_format: str = "lemma_only",
+    lowercase: bool = True,
+) -> str:
     """
     Write collocation counts with directed dependency paths appended to contexts.
     """
@@ -631,21 +685,25 @@ def generate_syn_colloc_df(
         target_format=target_format,
         context_format=context_format,
         append_deprel_path=True,
+        lowercase=lowercase,
         progress_desc="Syn files",
     )
 
-def process_file_for_path(args):
-    return process_file_for_colloc((*args, False))
+
+def process_file_for_path(args: Sequence[Any]) -> Counter:
+    return process_file_for_colloc((*args, False, True))
+
 
 def generate_path_colloc_df(
-    corpus_dir,
-    output_dir,
-    max_depth,
-    pattern,
-    num_workers=None,
-    target_format="lemma/pos",
-    context_format="lemma/pos",
-):
+    corpus_dir: str,
+    output_dir: str,
+    max_depth: int,
+    pattern: Any,
+    num_workers: Optional[int] = None,
+    target_format: str = "lemma/pos",
+    context_format: str = "lemma/pos",
+    lowercase: bool = True,
+) -> str:
     """
     Write collocation counts without relation labels.
     """
@@ -659,5 +717,6 @@ def generate_path_colloc_df(
         target_format=target_format,
         context_format=context_format,
         append_deprel_path=False,
+        lowercase=lowercase,
         progress_desc="Path files",
     )
