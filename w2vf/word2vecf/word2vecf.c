@@ -40,9 +40,10 @@
 
 typedef float real;                    // Precision of float numbers
 
-char train_file[MAX_STRING], output_file[MAX_STRING];
-char wvocab_file[MAX_STRING], cvocab_file[MAX_STRING];
-char dumpcv_file[MAX_STRING];
+// argv strings remain valid throughout training; avoid fixed-size path buffers.
+char *train_file = "", *output_file = "";
+char *wvocab_file = "", *cvocab_file = "";
+char *dumpcv_file = "";
 int binary = 0, debug_mode = 2, window = 5, min_count = 5, num_threads = 1, min_reduce = 1, use_position = 0;
 long long layer1_size = 100;
 long long train_words = 0, word_count_actual = 0, file_size = 0, classes = 0;
@@ -439,24 +440,20 @@ int main(int argc, char **argv) {
     printf("./word2vecf -train data.txt -wvocab wv -cvocab cv -output vec.txt -size 200 -negative 5 -threads 10 \n\n");
     return 0;
   }
-  output_file[0] = 0;
-  wvocab_file[0] = 0;
-  cvocab_file[0] = 0;
-  dumpcv_file[0] = 0;
   if ((i = ArgPos((char *)"-size", argc, argv)) > 0) layer1_size = atoi(argv[i + 1]);
-  if ((i = ArgPos((char *)"-train", argc, argv)) > 0) strcpy(train_file, argv[i + 1]);
-  if ((i = ArgPos((char *)"-wvocab", argc, argv)) > 0) strcpy(wvocab_file, argv[i + 1]);
-  if ((i = ArgPos((char *)"-cvocab", argc, argv)) > 0) strcpy(cvocab_file, argv[i + 1]);
+  if ((i = ArgPos((char *)"-train", argc, argv)) > 0) train_file = argv[i + 1];
+  if ((i = ArgPos((char *)"-wvocab", argc, argv)) > 0) wvocab_file = argv[i + 1];
+  if ((i = ArgPos((char *)"-cvocab", argc, argv)) > 0) cvocab_file = argv[i + 1];
   if ((i = ArgPos((char *)"-debug", argc, argv)) > 0) debug_mode = atoi(argv[i + 1]);
   if ((i = ArgPos((char *)"-binary", argc, argv)) > 0) binary = atoi(argv[i + 1]);
   if ((i = ArgPos((char *)"-alpha", argc, argv)) > 0) alpha = atof(argv[i + 1]);
-  if ((i = ArgPos((char *)"-output", argc, argv)) > 0) strcpy(output_file, argv[i + 1]);
+  if ((i = ArgPos((char *)"-output", argc, argv)) > 0) output_file = argv[i + 1];
   if ((i = ArgPos((char *)"-negative", argc, argv)) > 0) negative = atoi(argv[i + 1]);
   if ((i = ArgPos((char *)"-threads", argc, argv)) > 0) num_threads = atoi(argv[i + 1]);
   if ((i = ArgPos((char *)"-min-count", argc, argv)) > 0) min_count = atoi(argv[i + 1]);
   if ((i = ArgPos((char *)"-classes", argc, argv)) > 0) classes = atoi(argv[i + 1]);
   if ((i = ArgPos((char *)"-sample", argc, argv)) > 0) sample = atof(argv[i + 1]);
-  if ((i = ArgPos((char *)"-dumpcv", argc, argv)) > 0) strcpy(dumpcv_file, argv[i + 1]);
+  if ((i = ArgPos((char *)"-dumpcv", argc, argv)) > 0) dumpcv_file = argv[i + 1];
   if ((i = ArgPos((char *)"-iters", argc, argv)) > 0) numiters = atoi(argv[i+1]);
 
   if (output_file[0] == 0) { printf("must supply -output.\n\n"); return 0; }

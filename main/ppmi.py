@@ -3,7 +3,7 @@ import pandas as pd
 from pathlib import Path
 from typing import Optional
 from scipy import io, sparse
-from dep_colloc.utils import VALID_TOKEN_FORMATS
+from main.utils import VALID_TOKEN_FORMATS
 
 
 def _calculate_ppmi_sparse(

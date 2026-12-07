@@ -1,53 +1,78 @@
-# Dependency Embeddings
+# Structured WSM
 
-This repository provides an end-to-end workflow for extracting dependency
-collocations from a parsed corpus and using them in two ways:
+Construct word-space models from structured dependency or frame contexts. The
+project supports explicit count/PPMI vectors, truncated SVD representations, and
+skip-gram with negative sampling (SGNS) through the bundled Word2VecF binary.
 
-1. Train dependency-based embeddings with `word2vecf`.
-2. Build raw count or PPMI dependency-collocation matrices.
+## Repository contents
 
-Dataset-specific workflows are in
-[`depw2v_experiment/deu_news_2021-2025/`](depw2v_experiment/deu_news_2021-2025/)
-and [`depw2v_experiment/wikitext_103/`](depw2v_experiment/wikitext_103/).
-The general data-preparation workflow is in
-[`dependency_embeddings.ipynb`](dependency_embeddings.ipynb). Reusable Python
-functions live in `dep_colloc/` and `depw2v_experiment/dep_embedding_viz.py`.
-The bundled C implementation of `word2vecf` lives in `w2vf/word2vecf/`.
-
-## Repository Layout
+The layout below includes the current source and general notebooks that are not
+excluded by `.gitignore`. Corpus-specific local experiments and generated data
+are not prerequisites for using these workflows.
 
 ```text
-dependency_embedding/
-├── dep_colloc/
-│   ├── depcolloc.py   # collocation extraction and word2vecf data preparation
-│   ├── freq.py        # corpus frequency counting
-│   ├── matrix.py      # raw DataFrame, CSR, and Matrix Market construction
-│   ├── ppmi.py        # dense-compatible and sparse PPMI calculation
-│   └── utils.py       # seven-column parsing and dependency graph helpers
-├── w2vf/
-│   ├── README_bach.md
-│   └── word2vecf/     # C source, makefile, binaries, and upstream utilities
-├── depw2v_experiment/
-│   ├── dep_embedding_viz.py # shared visualization and analysis functions
-│   ├── deu_news_2021-2025/  # notebooks, runners, and German outputs
-│   └── wikitext_103/        # notebooks and runners for reversed WikiText
+structured_wsm/
+├── main/
+│   ├── __init__.py
+│   ├── depcolloc.py        # dependency extraction, vocabularies, event expansion
+│   ├── representation.py  # dependency target/context representations
+│   ├── frame.py           # directed word-to-frame extraction with file batching
+│   ├── matrix.py          # raw sparse count matrices and labels
+│   ├── ppmi.py            # positive pointwise mutual information
+│   ├── svd.py             # truncated SVD
+│   ├── export.py          # matrix-to-word2vec text export
+│   ├── standard_norm.py   # centering, z-score and L2 normalization
+│   ├── freq.py            # corpus frequency helpers
+│   └── utils.py           # seven-column parser and graph utilities
 ├── dependency_embeddings.ipynb
+├── frame_embeddings.ipynb
+├── w2vf/
+│   ├── train_word2vecf.py  # configurable Python binary runner
+│   ├── README_bach.md
+│   ├── LICENSE
+│   └── word2vecf/         # bundled C implementation, makefile and utilities
+├── .gitignore
 └── README.md
 ```
 
-## Corpus Format
+The Python package is named `main`. The repository directory is named
+`structured_wsm`; notebook filenames retain their task-specific names.
 
-The corpus must contain sentence boundaries and seven tab-separated columns per
-token:
+## Setup
 
-```text
-<s id=sentence_1>
-wordform<TAB>lemma<TAB>pos<TAB>id<TAB>head<TAB>deprel<TAB>morph
-...
-</s>
+Use Python 3.10 or later for the general notebooks. Run from the repository root
+so the local `main` and `w2vf` packages are importable.
+
+```bash
+cd /path/to/structured_wsm
+python -m venv .venv
+source .venv/bin/activate
+pip install numpy pandas scipy scikit-learn tqdm jupyter
+jupyter lab
 ```
 
-Example:
+The notebooks find the project root by locating `main/` in the current directory
+or its parents. Edit the configuration cell before running: supplied corpus and
+output paths are examples for the original workspace, not bundled datasets.
+Both general notebooks enable IPython autoreload.
+
+SGNS also requires a C compiler and Make. Rebuild the binary on the machine that
+will run training:
+
+```bash
+make -C w2vf/word2vecf -B word2vecf
+```
+
+## Parsed corpus format
+
+Input files are `.txt` files containing sentence blocks and **seven tab-separated
+columns**, rather than ten-column CoNLL-U:
+
+```text
+wordform  lemma  pos  id  head  deprel  morph
+```
+
+A dependency example (the fields below are separated by tabs):
 
 ```text
 <s id=example_1>
@@ -56,362 +81,163 @@ run	run	VERB	2	0	root	VerbForm=Fin
 </s>
 ```
 
-Only the seven-column format is supported. Token IDs and head IDs must be
-integers. Every sentence must have exactly one root, valid head references, no
-duplicate IDs, and no dependency cycles.
+Dependency extraction validates integer IDs, a single root, unique IDs, valid
+heads and absence of cycles. Malformed dependency sentences stop extraction;
+the source location and error are recorded in the configured log.
 
-Malformed input stops collocation extraction. The source filename, sentence ID,
-and validation error are written to `malformed_sentences.log`.
+A frame example uses a frame root and direct child words:
 
-## Python Setup
+```text
+<s id=frame_1>
+Motion	Motion	-	1	0	frame	-
+run	run	-	2	1	frametrigger	-
+dog	dog	-	3	1	Theme	-
+</s>
+```
 
-Run the notebook from the repository root so that `dep_colloc` is importable:
+Frame extraction requires each non-frame token to attach directly to a frame
+root (`head=0`, `deprel=frame`). Child relation labels supply frame elements or
+`frametrigger`. Invalid rows and frame structures raise source-location errors.
+Whitespace inside a formatted item is encoded as `<space>` so it remains one
+token in count and training files.
+
+## Representations
+
+The row target determines what the exported vectors represent.
+
+| Workflow | Configuration value | Target | Context |
+|---|---|---|---|
+| Dependency | `wordxword` | word | word |
+| Dependency | `wordxword_relation` | word | word/directed path |
+| Dependency | `word_relationxword` | word/directed path | word |
+| Frame | `wordxframe` | word | frame |
+| Frame | `wordxframe_relation` | word | frame/FE |
+| Frame | `word_relationxframe` | word/FE | frame |
+
+Dependency contexts preserve the traversal labels `pa_` and `chi_`. For example,
+`dog run/pa_nsubj` becomes `run/pa_nsubj dog` when columns are swapped for the
+relation-conditioned target representation. Swapping does not invert path labels.
+`wordxword` removes the path and aggregates duplicate word pairs.
+
+Frame extraction keeps only word-to-frame edges and uses FE labels directly,
+without `pa_`/`chi_` prefixes. `include_frametrigger` controls trigger edges.
+
+## General workflows
+
+Open `dependency_embeddings.ipynb` or `frame_embeddings.ipynb`. Both keep stages
+in separate cells: extraction, representation/count aggregation, vocabulary
+calculation, target filtering, final vocabulary calculation, event expansion,
+model construction, and export.
+
+Dependency configuration separates raw/PPMI weighting, context selection and
+SVD reduction. Set `embedding_method='sgns'` for binary training. Frame
+configuration supports `top_n`, `svd300` and `sgns`. For SGNS, use
+`sgns_dimensions`; `svd_dimensions` controls the separate SVD branch.
+
+Top-n selects context columns; PPMI weights counts; SVD reduces a selected
+matrix. These operations serve different purposes and can be combined.
+SGNS instead trains from integer co-occurrence events.
+
+Target filtering occurs before context ranking. `min_target_frequency` applies
+to the complete target key, including relation when present. Context frequencies
+are recomputed after filtering. The matrix labels preserve row/column identity
+through PPMI, SVD and export.
+
+Dependency extraction supports `max_depth`, worker configuration and independent
+word formatting. Frame extraction defaults to batches of 32 files and
+`max(1, CPU count - 1)` workers, capped by the number of batches. Pending work is
+bounded; batch results merge in input order. Unique global counts and worker
+batch counts remain in RAM.
+
+## Per-model outputs
+
+Choose a separate output directory for each corpus, representation and method.
+Preparation files belong to that model, even when they duplicate another run:
+
+```text
+<model-output>/
+├── data_prep/
+│   ├── pair_counts.txt
+│   ├── pair_counts_filtered.txt
+│   ├── wvocab.txt
+│   ├── cvocab.txt
+│   └── training.contexts
+├── matrix/                  # raw/PPMI matrices, labels and optional SVD arrays
+├── word_vectors.txt
+└── context_vectors.txt      # SGNS context vectors
+```
+
+Count files contain `target context<TAB>count`. Expanded SGNS files contain one
+`target context` event per line, repeated according to its count. Expansion may
+be much larger than the count file. Never pass compact count rows as SGNS events.
+
+Sparse matrix formats include matching `.rows.txt` and `.columns.txt` label
+files. Text vector export starts with `vocabulary_size dimension`. SVD requires
+the requested component count to be smaller than both matrix dimensions; it
+does not silently reduce the requested dimension for small inputs.
+
+## Running SGNS
+
+Edit `BINARY_PATH` and `ARGUMENTS` in `w2vf/train_word2vecf.py`, or import the runner
+from a notebook. The binary path and all input/output paths are supplied
+explicitly, so training does not require changing into the binary directory.
+
+```python
+from pathlib import Path
+from w2vf.train_word2vecf import train_word2vecf
+
+model_dir = Path('/path/to/model-output')
+arguments = {
+    '-train': model_dir / 'data_prep' / 'training.contexts',
+    '-wvocab': model_dir / 'data_prep' / 'wvocab.txt',
+    '-cvocab': model_dir / 'data_prep' / 'cvocab.txt',
+    '-output': model_dir / 'word_vectors.txt',
+    '-dumpcv': model_dir / 'context_vectors.txt',
+    '-size': 300,
+    '-negative': 15,
+    '-threads': 1,
+    '-iters': 5,
+    '-alpha': 0.025,
+    '-sample': 0,
+    '-binary': 0,
+}
+train_word2vecf(
+    Path('/path/to/structured_wsm/w2vf/word2vecf/word2vecf'),
+    arguments,
+    dry_run=True,
+)
+```
+
+For the editable script configuration:
 
 ```bash
-cd /path/to/dependency_embedding
-python -m venv .venv
-source .venv/bin/activate
-pip install numpy pandas scipy tqdm matplotlib jupyter
-jupyter lab dependency_embeddings.ipynb
+python w2vf/train_word2vecf.py --dry-run
+python w2vf/train_word2vecf.py --run
 ```
 
-The two dataset folders contain configured data-preparation and visualization
-notebooks. The WikiText visualization and runner scripts load only the
-reversed dependency embedding.
+Set `dry_run=False` to train through the function. Existing outputs are protected
+unless `overwrite=True`; dry runs create no files. The first event column must
+match `wvocab`, and the second must match `cvocab`. `word_vectors.txt` contains
+target vectors; `context_vectors.txt` contains context vectors.
 
-`nephosem` is optional and is needed only for the notebook's `.pac` export
-helper.
+`-alpha` is the starting learning rate (default 0.025). The bundled C code uses
+0.75 as the negative-sampling frequency exponent; this is a different parameter.
+Multiple training threads introduce update-order variability. A single thread
+reduces that variability but does not guarantee bitwise reproducibility across
+environments. Filename arguments no longer use the old fixed 100-byte buffers;
+the token-reading length limit is unchanged.
 
-## Collocation Extraction
-
-`generate_colloc_counts(...)` traverses the undirected dependency graph around
-each target token up to `max_depth`. Target and context representations are
-configured independently:
-
-- `token_only`
-- `lemma_only`
-- `token/pos`
-- `lemma/pos`
-
-By default, the formatted targets and contexts are lowercased. Set
-`lowercase=False` to preserve the casing stored in the parsed corpus. Dependency
-path labels are not changed by this option.
-
-Each whitespace run inside a formatted target or context is encoded as the
-literal marker `<space>` before collocation counting. For example, `new york`
-becomes `new<space>york`, which preserves the item while satisfying the
-single-token requirement of the pair-count serialization and `word2vecf`.
-
-Basic usage:
+## Using the modules directly
 
 ```python
-from dep_colloc.depcolloc import generate_colloc_counts
-from dep_colloc.utils import pattern
-
-generate_colloc_counts(
-    corpus_dir="/path/to/parsed_corpus",
-    output_dir="/path/to/output",
-    max_depth=1,
-    pattern=pattern,
-    output_filename="original_syn_colloc_counts.txt",
-    target_format="lemma_only",
-    context_format="lemma_only",
-    append_deprel_path=True,
-    lowercase=True,
-)
+from main.frame import write_frame_counts
+from main.representation import convert_dependency_counts
+from main.matrix import create_raw_colloc_matrix
+from main.ppmi import calculate_ppmi_sparse_file
+from main.svd import calculate_svd_embeddings
+from main.export import export_matrix_to_word_vectors
 ```
 
-The pair-count format is:
-
-```text
-target context<TAB>count
-```
-
-When `append_deprel_path=False`, contexts contain only the selected token
-representation. This is the path-collocation mode.
-
-When `append_deprel_path=True`, the directed dependency path is appended to the
-context:
-
-```text
-target context/pa_nsubj<TAB>count
-target context/pa_nsubj>chi_obj<TAB>count
-```
-
-`pa_` means traversal from a dependent toward its parent. `chi_` means traversal
-from a parent toward its child.
-
-Parallelism is file-based: each worker processes one complete `.txt` corpus
-file and returns a local `Counter`. For a folder containing six files, more than
-six workers provide no additional file-level parallelism.
-
-## Preparing word2vecf Data
-
-The notebook Sections 4a-4c provide independent steps for vocabulary creation,
-frequency filtering, optional pair reversal, and count expansion.
-
-### 1. Calculate pair marginals
-
-Build `wvocab` and `cvocab` from the pair-count file, not from raw corpus token
-frequency:
-
-```python
-from dep_colloc.depcolloc import calculate_colloc_column_frequencies
-
-wvocab_path, cvocab_path = calculate_colloc_column_frequencies(
-    input_path="original_syn_colloc_counts.txt",
-    first_col_freq_path="original_wvocab.txt",
-    second_col_freq_path="original_cvocab.txt",
-)
-```
-
-The first-column marginal is the frequency of the first training item. The
-second-column marginal is the frequency of the second training item.
-
-### 2. Filter vocabularies and pairs
-
-Apply the threshold to the target-word vocabulary, retain every context connected
-to a surviving target, and then recalculate both marginals from the surviving
-pairs:
-
-```python
-from dep_colloc.depcolloc import (
-    calculate_colloc_column_frequencies,
-    filter_colloc_counts_by_wvocab,
-    filter_vocab_by_frequency,
-)
-
-wvocab_filtered = filter_vocab_by_frequency(
-    min_frequency=100,
-    vocab_path="original_wvocab.txt",
-    vocab_filtered_path="original_wvocab_filtered.txt",
-)
-filtered_pairs = filter_colloc_counts_by_wvocab(
-    syn_colloc_counts_path="original_syn_colloc_counts.txt",
-    wvocab_path=wvocab_filtered,
-    syn_colloc_counts_filtered_path="original_syn_colloc_counts_filtered.txt",
-)
-calculate_colloc_column_frequencies(
-    input_path=filtered_pairs,
-    first_col_freq_path="original_wvocab_filtered.txt",
-    second_col_freq_path="original_cvocab_filtered.txt",
-)
-```
-
-### 3. Choose pair direction
-
-`word2vecf` treats each training line as:
-
-```text
-word context
-```
-
-It writes vectors for the first item using `wvocab`; the second item is looked
-up in `cvocab`. Therefore:
-
-- Keep `target context/deprel` to learn vectors for target words.
-- Reverse to `context/deprel target` to learn vectors for dependency-conditioned
-  context items.
-
-Use `switch_colloc_columns(...)` only when the reversed model is intended.
-
-### 4. Expand counts
-
-This version of `word2vecf` reads one training event per line and does not accept
-a third count field. Expand the filtered counts before training:
-
-```python
-from dep_colloc.depcolloc import explode_colloc_counts
-
-explode_colloc_counts(
-    input_path="original_syn_colloc_counts_filtered.txt",
-    output_path="original_dep.contexts",
-)
-```
-
-A count of three becomes three identical pair lines.
-
-## Building word2vecf
-
-The C compiler, `make`, pthreads, and the math library are required.
-
-```bash
-cd w2vf/word2vecf
-make -B word2vecf count_and_filter
-```
-
-The resulting executables are:
-
-```text
-w2vf/word2vecf/word2vecf
-w2vf/word2vecf/count_and_filter
-```
-
-## Training Dependency Embeddings
-
-Create the output directory before training. This C implementation does not
-create parent directories for output files.
-
-Use short, relative paths where practical. The current C source uses fixed-size
-path buffers and should not be given arbitrarily long absolute paths.
-
-```bash
-mkdir -p /home/volt/bach/Corpora/wikitext-103/wikitext_103_sentences_lemma_depw2v/depw2v_original
-
-/home/volt/bach/Embeddings/type_embeddings/dependency_embedding/w2vf/word2vecf/word2vecf \
-  -train /home/volt/bach/Corpora/wikitext-103/wikitext_103_sentences_lemma_depw2v/data_prep/original_dep.contexts \
-  -wvocab /home/volt/bach/Corpora/wikitext-103/wikitext_103_sentences_lemma_depw2v/data_prep/original_wvocab_filtered.txt \
-  -cvocab /home/volt/bach/Corpora/wikitext-103/wikitext_103_sentences_lemma_depw2v/data_prep/original_cvocab_filtered.txt \
-  -output /home/volt/bach/Corpora/wikitext-103/wikitext_103_sentences_lemma_depw2v/depw2v_original/word_vectors.txt \
-  -dumpcv /home/volt/bach/Corpora/wikitext-103/wikitext_103_sentences_lemma_depw2v/depw2v_original/context_vectors.txt \
-  -size 300 \
-  -negative 15 \
-  -threads 10 \
-  -alpha 0.025 \
-  -iters 5
-```
-
-Important arguments:
-
-| Argument | Meaning |
-|---|---|
-| `-train` | Expanded `word context` training events |
-| `-wvocab` | Counts for first-column items |
-| `-cvocab` | Counts for second-column items |
-| `-output` | First-column/word vectors |
-| `-dumpcv` | Optional second-column/context vectors |
-| `-size` | Embedding dimensions |
-| `-negative` | Negative samples per positive pair |
-| `-threads` | Training threads |
-| `-alpha` | Initial learning rate |
-| `-iters` | Number of complete passes over the data |
-| `-binary` | `1` for binary vectors, `0` for text |
-
-Use `-iters`, plural. Unknown arguments are not rejected, so `-iter` would be
-silently ignored and training would use the default of one iteration.
-
-The learning rate decays linearly across all iterations and does not reset at
-the beginning of each iteration.
-
-## Raw Count Matrices
-
-Notebook Section 5 converts either syntactic or path pair counts into a
-target-by-context matrix:
-
-```python
-from dep_colloc.matrix import create_raw_colloc_matrix
-
-matrix_paths = create_raw_colloc_matrix(
-    input_path="original_syn_colloc_counts.txt",
-    output_prefix="syn_colloc_raw_matrix",
-    output_format="sparse_npz",
-)
-```
-
-Available formats:
-
-| Format | Result | Recommended use |
-|---|---|---|
-| `dataframe` | pandas sparse DataFrame | Interactive work on manageable matrices |
-| `sparse_npz` | Compressed SciPy CSR `.npz` | Compact storage and fast Python reloads |
-| `matrix_market` | Streamed coordinate `.mtx` | Very large sparse pair-count files |
-
-Saved sparse formats also create:
-
-```text
-<prefix>.rows.txt
-<prefix>.columns.txt
-```
-
-Label line numbers correspond to zero-based CSR row or column indices. Matrix
-Market coordinate indices are one-based according to that format's standard.
-
-`matrix_market` performs two input passes and streams entries to disk. It keeps
-the row and column label mappings in memory but does not assemble the complete
-sparse matrix in RAM.
-
-## PPMI Matrices
-
-Notebook Section 5a computes PPMI only for nonzero count cells. Marginals are
-calculated directly from the raw target-by-context count matrix.
-
-For a pandas DataFrame:
-
-```python
-from dep_colloc.ppmi import calculate_ppmi_dataframe
-
-ppmi_df = calculate_ppmi_dataframe(raw_count_df, min_count=1)
-```
-
-For a sparse `.npz` or Matrix Market `.mtx` file:
-
-```python
-from dep_colloc.ppmi import calculate_ppmi_sparse_file
-
-ppmi_path = calculate_ppmi_sparse_file(
-    count_matrix_path="syn_colloc_raw_matrix.npz",
-    output_path="syn_colloc_ppmi_matrix.npz",
-    min_count=1,
-)
-```
-
-The raw matrix label files also describe the PPMI matrix because its shape and
-axis ordering are preserved.
-
-## Notebook Sections
-
-| Section | Purpose |
-|---|---|
-| 1 | Configure corpus, output paths, formats, and depth |
-| 2 | Optional dependency-depth quality assurance |
-| 3 | Raw corpus token/lemma frequency counts |
-| 4 | Generate path or syntactic pair counts |
-| 4a | Calculate marginals and optionally reverse pairs |
-| 4b | Filter vocabularies and pair counts |
-| 4c | Expand counts into `dep.contexts` |
-| 5 | Build raw count matrices |
-| 5a | Convert raw matrices to PPMI |
-| 6 | Optional `.pac` export helper |
-| 7 | Debug file-comparison helper |
-
-## Output Contracts
-
-```text
-syn_colloc_counts.txt
-    target context/directed_dependency_path<TAB>count
-
-path_colloc_counts.txt
-    target context<TAB>count
-
-wvocab*.txt and cvocab*.txt
-    item<TAB>marginal_count
-
-dep.contexts
-    first_item second_item
-
-*.npz
-    SciPy sparse matrix
-
-*.rows.txt and *.columns.txt
-    one matrix-axis label per line
-```
-
-## Notes
-
-- Pair order is directional. Reversing columns changes the model being trained.
-- `max_depth=1` uses direct dependency neighbors. Larger depths append the full
-  directed relation path when syntactic labels are enabled.
-- `syn_colloc_counts.txt` and `path_colloc_counts.txt` share the same pair-count
-  contract; syntactic counts add the dependency path to the context item.
-- Corpus token frequency and pair-column marginals are different quantities.
-  Use pair marginals for `word2vecf` vocabularies.
-- Full-corpus extraction and Matrix Market export can require substantial time
-  and disk space even when the final matrix is sparse.
-
-## word2vecf Attribution
-
-The bundled `word2vecf` implementation is based on the software used for
-dependency-based word embeddings by Omer Levy and Yoav Goldberg (2014), itself
-derived from the original word2vec implementation. Its license is included at
-[`w2vf/LICENSE`](w2vf/LICENSE), and upstream usage notes are retained under
-`w2vf/word2vecf/`.
+`main.standard_norm` provides global/per-relation centering and z-score transforms,
+and row-wise L2 normalization for Word2VecF text files. Relation-local transforms
+require relation-conditioned keys; global transforms apply across the vocabulary.

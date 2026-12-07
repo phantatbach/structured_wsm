@@ -5,7 +5,7 @@ from multiprocessing import Pool, cpu_count
 from pathlib import Path
 from typing import Any, Optional, Sequence
 from tqdm import tqdm
-from dep_colloc.utils import (
+from main.utils import (
     build_graph,
     build_token_index,
     format_token,

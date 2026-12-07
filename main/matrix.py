@@ -1,6 +1,9 @@
 """Build dense-compatible or sparse matrices from collocation pair counts."""
 
+from __future__ import annotations
+
 from pathlib import Path
+from collections import Counter
 from typing import Dict, Literal, Optional, Tuple, Union
 
 import numpy as np
@@ -34,9 +37,64 @@ def _parse_colloc_count_line(
     return target, context, count
 
 
-def _index_colloc_items(input_path: Path) -> tuple[Dict[str, int], Dict[str, int], int]:
+def _select_targets(input_path: Path, minimum_frequency: int) -> set[str]:
+    target_frequencies: Counter[str] = Counter()
+    with input_path.open(encoding="utf-8") as source:
+        for line_number, raw_line in enumerate(source, start=1):
+            line = raw_line.strip()
+            if not line:
+                continue
+            target, _, count = _parse_colloc_count_line(
+                line, line_number, input_path
+            )
+            target_frequencies[target] += count
+    return {
+        target
+        for target, frequency in target_frequencies.items()
+        if frequency >= minimum_frequency
+    }
+
+
+def _select_top_contexts(
+    input_path: Path,
+    limit: int,
+    selected_targets: set[str] | None = None,
+) -> list[str]:
+    context_frequencies: Counter[str] = Counter()
+    with input_path.open(encoding="utf-8") as source:
+        for line_number, raw_line in enumerate(source, start=1):
+            line = raw_line.strip()
+            if not line:
+                continue
+            target, context, count = _parse_colloc_count_line(
+                line, line_number, input_path
+            )
+            if selected_targets is not None and target not in selected_targets:
+                continue
+            context_frequencies[context] += count
+    return [
+        context
+        for context, _ in sorted(
+            context_frequencies.items(),
+            key=lambda item: (-item[1], item[0]),
+        )[:limit]
+    ]
+
+
+def _index_colloc_items(
+    input_path: Path,
+    selected_targets: set[str] | None = None,
+    selected_contexts: list[str] | None = None,
+) -> tuple[Dict[str, int], Dict[str, int], int]:
     row_indices: Dict[str, int] = {}
-    column_indices: Dict[str, int] = {}
+    column_indices = (
+        {context: index for index, context in enumerate(selected_contexts)}
+        if selected_contexts is not None
+        else {}
+    )
+    selected_context_set = (
+        set(selected_contexts) if selected_contexts is not None else None
+    )
     entry_count = 0
 
     with input_path.open(encoding="utf-8") as source:
@@ -45,9 +103,13 @@ def _index_colloc_items(input_path: Path) -> tuple[Dict[str, int], Dict[str, int
             if not line:
                 continue
             target, context, _ = _parse_colloc_count_line(line, line_number, input_path)
+            if selected_targets is not None and target not in selected_targets:
+                continue
+            if selected_context_set is not None and context not in selected_context_set:
+                continue
             if target not in row_indices:
                 row_indices[target] = len(row_indices)
-            if context not in column_indices:
+            if target not in row_indices or context not in column_indices:
                 column_indices[context] = len(column_indices)
             entry_count += 1
 
@@ -79,6 +141,8 @@ def _build_sparse_matrix(
             target, context, count = _parse_colloc_count_line(
                 line, line_number, input_path
             )
+            if target not in row_indices or context not in column_indices:
+                continue
             rows[position] = row_indices[target]
             columns[position] = column_indices[context]
             values[position] = count
@@ -116,6 +180,8 @@ def _write_matrix_market(
             target, context, count = _parse_colloc_count_line(
                 line, line_number, input_path
             )
+            if context not in column_indices:
+                continue
             output.write(
                 f"{row_indices[target] + 1} {column_indices[context] + 1} {count}\n"
             )
@@ -125,6 +191,8 @@ def create_raw_colloc_matrix(
     input_path: str,
     output_prefix: Optional[str] = None,
     output_format: MatrixOutputFormat = "sparse_npz",
+    num_context_words: int | None = None,
+    min_freq_vocab: int | None = None,
 ) -> Union[pd.DataFrame, SavedMatrixPaths]:
     """Create a target-by-context count matrix from a collocation count file.
 
@@ -133,11 +201,29 @@ def create_raw_colloc_matrix(
     DataFrame. `sparse_npz` writes a SciPy CSR matrix. `matrix_market` writes a
     coordinate-format matrix without assembling the full sparse matrix in RAM.
     Saved formats also write `.rows.txt` and `.columns.txt` label files.
+
+    When ``num_context_words`` is set, context marginal frequencies are summed
+    directly from the pair counts. Only the most frequent contexts are retained
+    before matrix construction; frequency ties are ordered by context name.
+    When ``min_freq_vocab`` is set, first-column target marginals are calculated
+    first and targets below the threshold are removed before context ranking.
     """
     if output_format not in {"dataframe", "sparse_npz", "matrix_market"}:
         raise ValueError(
             "output_format must be one of: dataframe, sparse_npz, matrix_market"
         )
+    if num_context_words is not None and (
+        isinstance(num_context_words, bool)
+        or not isinstance(num_context_words, int)
+        or num_context_words < 1
+    ):
+        raise ValueError("num_context_words must be None or a positive integer")
+    if min_freq_vocab is not None and (
+        isinstance(min_freq_vocab, bool)
+        or not isinstance(min_freq_vocab, int)
+        or min_freq_vocab < 1
+    ):
+        raise ValueError("min_freq_vocab must be None or a positive integer")
 
     input_file = Path(input_path)
     prefix = (
@@ -147,7 +233,25 @@ def create_raw_colloc_matrix(
     )
     prefix.parent.mkdir(parents=True, exist_ok=True)
 
-    row_indices, column_indices, entry_count = _index_colloc_items(input_file)
+    selected_targets = (
+        _select_targets(input_file, min_freq_vocab)
+        if min_freq_vocab is not None
+        else None
+    )
+    selected_contexts = (
+        _select_top_contexts(
+            input_file,
+            num_context_words,
+            selected_targets=selected_targets,
+        )
+        if num_context_words is not None
+        else None
+    )
+    row_indices, column_indices, entry_count = _index_colloc_items(
+        input_file,
+        selected_targets=selected_targets,
+        selected_contexts=selected_contexts,
+    )
     if not row_indices or not column_indices:
         raise ValueError(f"No collocation counts found in {input_file}")
 

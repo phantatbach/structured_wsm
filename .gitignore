@@ -7,4 +7,12 @@ __pycache__/
 *.pyo
 *.pyd
 
+.agents
+.aws
+.codex
+.pytest_cache
+
 depw2v_experiment
+bp_embedding_experiment
+embedding_experiments
+tests

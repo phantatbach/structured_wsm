@@ -5,8 +5,8 @@ import unittest
 from pathlib import Path
 from typing import Any, Optional
 
-from dep_colloc.depcolloc import generate_colloc_counts
-from dep_colloc.utils import pattern
+from main.depcolloc import generate_colloc_counts
+from main.utils import pattern
 
 
 class GenerateCollocCountsLowercaseTests(unittest.TestCase):

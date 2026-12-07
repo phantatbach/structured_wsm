@@ -1,7 +1,7 @@
 import os
 from collections import Counter
 from multiprocessing import Pool, cpu_count
-from dep_colloc.utils import (
+from main.utils import (
     format_token,
     is_sentence_end,
     is_sentence_start,
